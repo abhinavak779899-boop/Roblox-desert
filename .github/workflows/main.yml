@@ -1,0 +1,98 @@
+name: Render Moving Town 3D (21-Frame Storyboard & Video)
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_name:
+        description: "ZIP file name in repo root"
+        required: true
+        default: "abhi-moving-town-v3-21frames-3d.zip"
+      render_full_short:
+        description: "Render full 2-min video (false = 21-frame storyboard only)"
+        required: true
+        type: boolean
+        default: false
+      storyboard_frames:
+        description: "Number of storyboard frames"
+        required: true
+        default: "21"
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip ffmpeg python3-pip libgl1 libglib2.0-0 libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 || sudo apt-get install -y unzip ffmpeg python3-pip
+
+      - name: Unzip project kit
+        run: |
+          ZIP_FILE="${{ github.event.inputs.zip_name }}"
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: $ZIP_FILE not found in repo root!"
+            ls -la
+            exit 1
+          fi
+          rm -rf work && mkdir -p work
+          unzip -o "$ZIP_FILE" -d work
+
+      - name: Install Node & Python packages
+        working-directory: work
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+          pip install pillow --quiet || true
+
+      - name: Generate 21-Frame Storyboard Sheet
+        working-directory: work
+        env:
+          STORYBOARD_FRAMES: ${{ github.event.inputs.storyboard_frames }}
+          DURATION_SECONDS: "120"
+        run: |
+          mkdir -p out/storyboard
+          if [ -f scripts/storyboard.ts ]; then
+            npx tsx scripts/storyboard.ts --frames="${{ github.event.inputs.storyboard_frames }}" || true
+          fi
+          if [ -f scripts/board_sheet.py ]; then
+            python3 scripts/board_sheet.py || true
+          fi
+          ls -la out/storyboard || true
+
+      - name: Render Full 2-Minute Short (when enabled)
+        if: ${{ github.event.inputs.render_full_short == true }}
+        working-directory: work
+        run: |
+          mkdir -p out
+          if [ -f scripts/render_heavy_3d.py ]; then
+            python3 scripts/render_heavy_3d.py || npx remotion render src/index.tsx MovingTownShort out/abhi_moving_town_final.mp4 --codec=h264
+          else
+            npx remotion render src/index.tsx MovingTownShort out/abhi_moving_town_final.mp4 --codec=h264
+          fi
+
+      - name: Upload Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: abhi-moving-town-v3-output
+          path: |
+            work/out/
+            work/PROJECT_MEMORY_NOTES.txt
+          if-no-files-found: warn
