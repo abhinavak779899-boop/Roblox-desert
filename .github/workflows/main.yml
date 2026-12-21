@@ -6,7 +6,7 @@ on:
       zip_name:
         description: "ZIP file name in repo root"
         required: true
-        default: "abhi-moving-town-v3-21frames-3d.zip"
+        default: "abhi-moving-town-v5-frames-3d.zip"
       render_full_short:
         description: "Render full 2-min video (false = 21-frame storyboard only)"
         required: true
@@ -52,37 +52,27 @@ jobs:
           rm -rf work && mkdir -p work
           unzip -o "$ZIP_FILE" -d work
 
-      - name: Install Node & Python packages
-        working-directory: work
+      - name: Install Python Pillow (no npm peer-dep block)
         run: |
-          npm config set fund false
-          npm config set audit false
-          if [ -f package-lock.json ]; then
-            npm ci --legacy-peer-deps || npm install --legacy-peer-deps
-          else
-            npm install --legacy-peer-deps
-          fi
-          pip install pillow --quiet || true
+          pip install --break-system-packages pillow || pip install pillow
 
-      - name: Generate 21-Frame Storyboard Sheet
+      - name: Generate 21-Frame Storyboard Sheet & Frames ZIP
         working-directory: work
         env:
           STORYBOARD_FRAMES: ${{ github.event.inputs.storyboard_frames }}
           DURATION_SECONDS: "120"
         run: |
-          mkdir -p out/storyboard
-          if [ -f scripts/storyboard.ts ]; then
-            npx --yes tsx scripts/storyboard.ts --frames="${{ github.event.inputs.storyboard_frames }}" || true
-          fi
-          if [ -f scripts/board_sheet.py ]; then
-            python3 scripts/board_sheet.py || true
-          fi
-          ls -la out/storyboard || true
+          mkdir -p out/storyboard out/stills
+          python3 scripts/generate_21_storyboard.py
+          ls -la out out/storyboard out/stills
 
       - name: Render Full 2-Minute Short (when enabled)
         if: ${{ github.event.inputs.render_full_short == true }}
         working-directory: work
         run: |
+          npm config set fund false
+          npm config set audit false
+          npm install --legacy-peer-deps || true
           mkdir -p out
           if [ -f scripts/render_heavy_3d.py ]; then
             python3 scripts/render_heavy_3d.py || npx remotion render src/index.tsx MovingTownShort out/abhi_moving_town_final.mp4 --codec=h264
@@ -93,9 +83,11 @@ jobs:
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: abhi-moving-town-v3-output
+          name: abhi-moving-town-v5-frames
           path: |
-            work/out/
-            work/PROJECT_MEMORY_NOTES.txt
-          if-no-files-found: warn
+            work/out/storyboard_21_collage.png
+            work/out/moving_town_21_frames.zip
+            work/out/stills/*.png
+            work/out/abhi_moving_town_final.mp4
+          if-no-files-found: error
 
