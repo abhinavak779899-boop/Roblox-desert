@@ -1,26 +1,21 @@
-name: Render Moving Town 3D (21-Frame Storyboard & Video)
+name: Render Moving Town REAL 3D v6 (Storyboard-First + Full MP4)
 
 on:
   workflow_dispatch:
     inputs:
       zip_name:
-        description: "ZIP file name in repo root"
-        required: true
-        default: "abhi-moving-town-v5-frames-3d.zip"
+        description: "Kit ZIP filename in repo root"
+        required: false
+        default: "abhi-moving-town-v6-real3d-21frames.zip"
       render_full_short:
-        description: "Render full 2-min video (false = 21-frame storyboard only)"
-        required: true
-        type: boolean
-        default: false
-      storyboard_frames:
-        description: "Number of storyboard frames"
-        required: true
-        default: "21"
+        description: "Set false for 21-frame REAL 3D storyboard collage only; set true after confirmation to render full MP4"
+        required: false
+        default: "false"
 
 jobs:
   render:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -29,65 +24,115 @@ jobs:
       - name: Setup Node.js 20
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: 20
 
       - name: Setup Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install system dependencies
+      - name: Unpack kit
         run: |
-          sudo apt-get update
-          sudo apt-get install -y unzip ffmpeg python3-pip libgl1 libglib2.0-0 libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 || sudo apt-get install -y unzip ffmpeg python3-pip
-
-      - name: Unzip project kit
-        run: |
-          ZIP_FILE="${{ github.event.inputs.zip_name }}"
+          ZIP_FILE="${{ github.event.inputs.zip_name || 'abhi-moving-town-v6-real3d-21frames.zip' }}"
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: $ZIP_FILE not found in repo root!"
+            echo "ZIP file not found: $ZIP_FILE"
             ls -la
             exit 1
           fi
-          rm -rf work && mkdir -p work
-          unzip -o "$ZIP_FILE" -d work
+          unzip -o "$ZIP_FILE" -d .
 
-      - name: Install Python Pillow (no npm peer-dep block)
+      - name: Install ffmpeg, WebGL libs & Python deps
         run: |
-          pip install --break-system-packages pillow || pip install pillow
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg libgl1 libglib2.0-0 libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 || sudo apt-get install -y ffmpeg
+          python3 -m pip install --upgrade pip
+          python3 -m pip install --break-system-packages pillow playwright || python3 -m pip install pillow playwright
+          python3 -m playwright install chromium
+          python3 -m playwright install-deps chromium || true
 
-      - name: Generate 21-Frame Storyboard Sheet & Frames ZIP
-        working-directory: work
-        env:
-          STORYBOARD_FRAMES: ${{ github.event.inputs.storyboard_frames }}
-          DURATION_SECONDS: "120"
+      - name: Sync audio duration & shot timings
         run: |
-          mkdir -p out/storyboard out/stills
-          python3 scripts/generate_21_storyboard.py
-          ls -la out out/storyboard out/stills
+          mkdir -p public
+          AUDIO_FILE="public/voiceover_telugu.mp3"
+          if [ ! -f "$AUDIO_FILE" ]; then
+            FOUND_MP3=$(find . -maxdepth 4 -name "*.mp3" | head -n 1 || true)
+            if [ -n "$FOUND_MP3" ] && [ "$FOUND_MP3" != "./$AUDIO_FILE" ] && [ "$FOUND_MP3" != "$AUDIO_FILE" ]; then
+              cp -f "$FOUND_MP3" "$AUDIO_FILE"
+            fi
+          fi
+          if [ -f "$AUDIO_FILE" ]; then
+            ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$AUDIO_FILE" || true
+            if [ -f scripts/sync_audio_duration.py ]; then
+              python3 scripts/sync_audio_duration.py "$AUDIO_FILE" || true
+            fi
+          else
+            if [ -f scripts/sync_audio_duration.py ]; then
+              python3 scripts/sync_audio_duration.py || true
+            fi
+          fi
 
-      - name: Render Full 2-Minute Short (when enabled)
-        if: ${{ github.event.inputs.render_full_short == true }}
-        working-directory: work
+      - name: Install Node deps (legacy peer deps safe)
         run: |
           npm config set fund false
           npm config set audit false
-          npm install --legacy-peer-deps || true
-          mkdir -p out
-          if [ -f scripts/render_heavy_3d.py ]; then
-            python3 scripts/render_heavy_3d.py || npx remotion render src/index.tsx MovingTownShort out/abhi_moving_town_final.mp4 --codec=h264
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps || npm install --legacy-peer-deps || true
           else
-            npx remotion render src/index.tsx MovingTownShort out/abhi_moving_town_final.mp4 --codec=h264
+            npm install --legacy-peer-deps || true
           fi
 
-      - name: Upload Artifacts
+      - name: Render 21 REAL 3D storyboard frames & collage
+        run: |
+          mkdir -p out/stills out/storyboard
+          if [ -f scripts/render_3d_storyboard.py ]; then
+            python3 scripts/render_3d_storyboard.py
+          elif [ -f scripts/generate_21_storyboard.py ]; then
+            python3 scripts/generate_21_storyboard.py
+          else
+            TOTAL_FRAMES=$(node -e "const m = require('./projects/abhi-moving-town/audio_meta.json'); console.log(m.durationInFrames || 3600);" 2>/dev/null || echo 3600)
+            echo "Rendering 21 storyboard frames across $TOTAL_FRAMES total frames..."
+            for i in $(seq 0 20); do
+              F=$(( i * (TOTAL_FRAMES - 1) / 20 ))
+              npx remotion still src/index.tsx Final "out/stills/frame_$(printf '%04d' $F).png" --frame=$F --gl=angle --chromium-flag=enable-unsafe-swiftshader --timeout=120000
+            done
+            python3 scripts/board_sheet.py || true
+          fi
+          ls -la out out/stills out/storyboard || true
+
+      - name: Upload 21-Frame REAL 3D Collage & Stills
         uses: actions/upload-artifact@v4
         with:
-          name: abhi-moving-town-v5-frames
+          name: abhi-moving-town-v6-storyboard-21-collage
           path: |
-            work/out/storyboard_21_collage.png
-            work/out/moving_town_21_frames.zip
-            work/out/stills/*.png
-            work/out/abhi_moving_town_final.mp4
+            out/storyboard_21_real3d_collage.png
+            out/moving_town_21_real3d_frames.zip
+            out/storyboard_21_collage.png
+            out/stills/*.png
           if-no-files-found: error
+
+      - name: Render full synced MP4
+        if: ${{ github.event.inputs.render_full_short == 'true' }}
+        run: |
+          mkdir -p out
+          if [ -f scripts/render_heavy_3d.py ]; then
+            python3 scripts/render_heavy_3d.py || true
+          fi
+          if [ ! -f out/abhi_moving_town_raw.mp4 ]; then
+            TOTAL_FRAMES=$(node -e "const m = require('./projects/abhi-moving-town/audio_meta.json'); console.log(m.durationInFrames || 3600);" 2>/dev/null || echo 3600)
+            npx remotion render src/index.tsx Final out/abhi_moving_town_raw.mp4 --frames=0-$((TOTAL_FRAMES-1)) --gl=angle --chromium-flag=enable-unsafe-swiftshader --timeout=120000
+          fi
+          if [ -f public/voiceover_telugu.mp3 ]; then
+            ffmpeg -y -i out/abhi_moving_town_raw.mp4 -i public/voiceover_telugu.mp3 -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k out/abhi_moving_town_final.mp4
+          else
+            cp -f out/abhi_moving_town_raw.mp4 out/abhi_moving_town_final.mp4
+          fi
+
+      - name: Upload full MP4 artifact
+        if: ${{ github.event.inputs.render_full_short == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: abhi-moving-town-v6-full-short
+          path: |
+            out/abhi_moving_town_final.mp4
+            out/abhi_moving_town_raw.mp4
 
